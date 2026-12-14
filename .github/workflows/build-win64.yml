@@ -1,0 +1,85 @@
+name: Build Windows x64
+
+on:
+  push:
+    tags:
+      - 'v*'
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-win64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=dev-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
+          echo "buildtime=$(date -u +%Y%m%d-%H%M%S)" >> "$GITHUB_OUTPUT"
+
+      - name: Build windows/amd64
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          BUILDTIME: ${{ steps.ver.outputs.buildtime }}
+        run: |
+          mkdir -p dist
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 \
+            go build -o dist/webshell-guard.exe \
+            -ldflags "-X webshell-guard/internal/version.Version=${VERSION} -X webshell-guard/internal/version.BuildDate=${BUILDTIME}"
+
+      - name: Compute SHA256 and manifest
+        id: pkg
+        shell: bash
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          cd dist
+          SHA=$(sha256sum webshell-guard.exe | awk '{print $1}')
+          echo "${SHA}  webshell-guard.exe" > webshell-guard.exe.sha256
+          cat > manifest.json <<EOF
+          {"version":"${VERSION}","url":"https://github.com/${GITHUB_REPOSITORY}/releases/download/${VERSION}/webshell-guard.exe","sha256":"${SHA}","notes":"Release ${VERSION}"}
+          EOF
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: webshell-guard-win64-${{ steps.ver.outputs.version }}
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --title "$TAG" --notes "Release $TAG"
+          gh release upload "$TAG" \
+            dist/webshell-guard.exe \
+            dist/manifest.json \
+            dist/webshell-guard.exe.sha256 \
+            --clobber
