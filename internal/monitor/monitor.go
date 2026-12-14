@@ -35,6 +35,12 @@ type Engine struct {
 	scanMu sync.Mutex // 串行化全量扫描，避免启动/周期/手动扫描同时处置同一文件
 }
 
+// watchBufferSize 单个目录 watch 的 ReadDirectoryChangesW 缓冲区大小。
+// fsnotify 在 Windows 上为每个 watch 分配这个大小的缓冲区，默认 64KB；
+// 站点目录树动辄上万个目录时（每目录一个 watch），64KB × 目录数会吃掉上 GB 内存，
+// 这里收到 16KB：既保留足够的突发事件缓冲，又把常驻内存降到约 1/4。
+const watchBufferSize = 16 * 1024
+
 // New 创建监控引擎。
 func New(cfg *config.Config, det *detector.Detector, exec *action.Executor, baseline *detector.Baseline, ai *aijudge.Judge) (*Engine, error) {
 	w, err := fsnotify.NewWatcher()
@@ -139,7 +145,9 @@ func (e *Engine) addRecursive(root string) error {
 				log.Printf("[monitor] 忽略目录: %s", p)
 				return filepath.SkipDir
 			}
-			if err := e.watcher.Add(p); err != nil {
+			// 用 AddWith 显式指定缓冲区大小：fsnotify 默认为每个目录 watch 分配 64KB，
+			// 上万个目录时内存会被吃光；统一用 watchBufferSize 收窄。
+			if err := e.watcher.AddWith(p, fsnotify.WithBufferSize(watchBufferSize)); err != nil {
 				log.Printf("[monitor] 添加监控失败 %s: %v", p, err)
 			}
 		}
