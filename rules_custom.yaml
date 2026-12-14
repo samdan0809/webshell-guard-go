@@ -1,1 +1,11 @@
-[]
+- id: ASPNETCMD
+  kind: webshell
+  score: 8
+  desc: ASPX Process.Start 后门
+  keywords:
+    - Activator.CreateInstance
+    - WScript.Shell
+    - cmd.exe
+  enabled: true
+  source: manual
+  created: "2026-12-14 13:41:24"
