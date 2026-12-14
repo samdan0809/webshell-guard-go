@@ -1,12 +1,28 @@
-# 共享规则库（对应仓库的 rules/ 目录，拉取时递归遍历）
-# 需要新增规则时，按下面格式往后追加即可，各节点下个同步周期自动生效：
+# 共享规则库（随程序发布）
 #
-# - id: "XXX-001"          # 全网唯一，与本地规则同 ID 时本地优先
-#   kind: webshell         # webshell | horse
-#   score: 8
-#   desc: "规则描述"
-#   pattern: "正则表达式"  # 或 patterns: [多个正则全部命中才计分]
-#   # 关键字组合：全部出现才计分，无需写正则（自动转义、忽略大小写）
-#   # keywords: ["eval(", "$_POST"]
-#   enabled: true          # 可省略，默认 true
-[]
+# 这个文件在编译时通过 go:embed 内嵌进 webshell-guard.exe：
+#   1. 维护者在这里增删规则 → 发版（release/release.bat 或 GitHub Actions）
+#   2. 各客户端靠程序自升级拿到新规则，无需每台机器单独配置 git/raw 同步
+#   3. 需要单机微调时用面板「自定义规则」（rules_custom.yaml），优先级高于本文件
+#
+# 规则格式（与内置规则一致）：
+#   - id: "XXX-001"          # 全网唯一；与内置规则同 ID 时覆盖内置
+#     kind: webshell         # webshell | horse
+#     score: 8               # 1-100
+#     desc: "规则描述"
+#     pattern: "正则表达式"  # 或 patterns: [多个正则全部命中才计分]
+#     # 关键字组合：全部出现才计分，无需写正则（自动转义、忽略大小写）
+#     # keywords: ["eval(", "$_POST"]
+#     enabled: true          # 可省略，默认 true；false 表示停用/抑制同 ID 规则
+#
+# 模板保持为空数组 [] 时表示"不额外附带共享规则"。
+
+- id: ASPNETCMD
+  kind: webshell
+  score: 8
+  desc: ASPX Process.Start 后门
+  keywords:
+    - Activator.CreateInstance
+    - WScript.Shell
+    - cmd.exe
+  enabled: true

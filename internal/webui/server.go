@@ -935,7 +935,7 @@ func (s *Server) handleRules(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		resp := map[string]any{
-			"builtin":    detector.BuiltinRuleInfos(),
+			"builtin":    detector.RuleInfos(s.det.BuiltinRules()),
 			"custom":     s.ruleStore.List(),
 			"rules_file": s.ruleStore.Path(),
 		}

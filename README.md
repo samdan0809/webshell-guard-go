@@ -6,7 +6,7 @@ ASPX/ASHX/JSP/PHP 网站脚本目录的**挂马与 webshell 实时监控处置�
 - **评分制判恶**：强特征单条判死、弱特征组合命中，降低误报（内置 64 条规则）
 - **自动处置**：隔离（默认，保留取证）/ 删除 / 仅告警，webhook 推送（钉钉/飞书/企业微信/generic）
 - **可视化运营**：规则增删改热生效、在线样本测试、隔离区管理、AI 复核与误报自学习
-- **防杀自愈**：Windows 服务四层防杀 + 看门狗，支持多机共享规则库与程序自升级
+- **防杀自愈**：Windows 服务四层防杀 + 看门狗，共享规则随程序发布 + 程序自升级
 
 ## 目录
 
@@ -14,7 +14,7 @@ ASPX/ASHX/JSP/PHP 网站脚本目录的**挂马与 webshell 实时监控处置�
 - [检测能力](#检测能力)
 - [Web 可视面板与任务栏托盘](#web-可视面板与任务栏托盘)
 - [守护进程部署（防恶意结束）](#守护进程部署防恶意结束)
-- [多机共享规则库](#多机共享规则库)
+- [共享规则（随程序发布）](#共享规则随程序发布)
 - [AI 复核（误报自学习）](#ai-复核误报自学习)
 - [程序自升级](#程序自升级)
 - [发布新版本](#发布新版本)
@@ -130,11 +130,31 @@ webshell-guard.exe -s watchdog     # 看门狗手动触发（一般由计划任�
 
 卸载时自动按 PID 强杀服务进程再删除，不留"杀不死"的残留。
 
-## 多机共享规则库
+## 共享规则（随程序发布）
 
-多台服务器部署时，把共享特征放进一个 Git 仓库统一管理。**git 模式下规则 yaml 统一放仓库 `rules/` 目录**（可按家族分子目录），节点递归遍历拉取；旧的根目录布局仍兼容。
+推荐方式：**把共享规则写进 `rules/shared-rules.yaml`，随程序一起发版**。规则在编译时通过 `go:embed` 内嵌进 exe，各客户端靠「程序自升级」拿到新规则，**不需要**每台机器单独配置 Git 仓库或 raw 地址。
 
-**推荐 raw 模式：节点无需安装 git**，直接 HTTP 拉取：
+日常流程：
+
+1. 在 `rules/shared-rules.yaml` 增删规则（格式见下）
+2. 发版：`release\release.bat vX.Y.Z`，或推 tag 由 GitHub Actions 自动构建
+3. 客户端自升级（面板「检查更新」或 `update.auto_apply=true`）→ 新规则随新 exe 生效
+
+**规则文件格式**：`{id, kind: webshell|horse, score, desc, pattern 或 patterns[] 或 keywords[], enabled(默认true)}`；`keywords` 为纯文本关键字组合（全部出现才计分）。
+
+**规则来源与优先级**（同 ID 时后者覆盖前者；`enabled: false` 表示停用并抑制该 ID）：
+
+| 来源 | 说明 |
+|---|---|
+| 代码内置规则 | `internal/detector/detector.go` 默认规则 |
+| `rules/shared-rules.yaml` | **随程序发布**的共享规则（内嵌进 exe），改完发版即全网生效 |
+| `rules_builtin.yaml` | 本机可编辑副本，覆盖代码默认（可选，存在才生效） |
+| `rules_synced.yaml` | 可选的 Git/raw 同步缓存（见下） |
+| `rules_custom.yaml` | 面板「规则库」页维护，**优先级最高**，适合单机微调 |
+
+> 单机想停用某条内置/共享规则：在面板新增同 ID 规则并停用，或在该规则上写 `enabled: false`，即可从生效规则集中移除。
+
+**可选：Git/raw 定时同步**（仅在"不发版也要更新规则"时使用，节点需能访问仓库）：
 
 ```yaml
 rules_sync:
@@ -152,26 +172,9 @@ rules_sync:
 | GitLab | `https://host/team/repo/-/raw/main` |
 | GitHub | `https://raw.githubusercontent.com/user/repo/main` |
 
-也可以 `repo` 直接填单个规则文件 URL（`files` 留空）。另有 `mode: git` 模式（整仓 clone/pull，需节点装 git）。
-
-**规则文件格式**：`{id, kind: webshell|horse, score, desc, pattern 或 patterns[] 或 keywords[], enabled(默认true)}`；`keywords` 为纯文本关键字组合（全部出现才计分）。
-
-**运行规则来源与优先级**（同 ID 时后者覆盖前者）：
-
-| 文件/目录 | 角色 |
-|---|---|
-| `rules/` | 你维护的共享规则源，推送到 Git 仓库（本项目 `rules/shared-rules.yaml` 是空模板） |
-| `rules_synced.yaml` | 节点拉取后的本地缓存（断源兜底），程序自动维护 |
-| `rules_custom.yaml` | 各节点面板上改的规则，**优先级最高** |
-| `rules_builtin.yaml` | 内置规则可编辑副本（改正则/分值/停用） |
-
-日常使用：
-
-1. **新增共享规则**：编辑 `rules/*.yaml`，提交推送到 Git 仓库，全网节点最迟一个周期内生效
-2. **节点接入**：面板「设置」页开启共享规则同步，填仓库地址/文件列表，保存即试同步；结果缓存为 `rules_synced.yaml`
-3. **单机微调**：面板「规则库」页增删/启停，写入 `rules_custom.yaml`，同 ID 覆盖共享规则
-4. **断源兜底**：远端不可用时自动沿用 `rules_synced.yaml` 继续防护（空模板会提示「未解析到规则」，加入第一条规则后即生效）
-5. 面板「规则库」页显示同步状态，可手动立即同步；`POST /api/rules {"op":"sync"}` 同效
+- `mode: raw` 纯 HTTP 拉取，节点无需装 git；`mode: git` 整仓 clone/pull
+- 拉取结果缓存为 `rules_synced.yaml`，远端不可用时继续用缓存防护
+- 面板「设置」页开启后，「规则库」页显示同步状态与「立即同步」；`POST /api/rules {"op":"sync"}` 同效
 
 ## AI 复核（误报自学习）
 

@@ -110,21 +110,40 @@ func runCore(cfgPath string, stop <-chan struct{}, stopFn func(), withTray bool)
 
 	det := detector.New(cfg.ScoreThreshold, cfg.DomainWhitelist, cfg.ExtraKeywords)
 
-	// 内置规则外部化：rules_builtin.yaml 存在则加载覆盖代码默认（改规则无需重编译）；
-	// 不存在则生成一份可编辑副本，方便运维直接改 score/pattern/enabled。
+	// 内置规则装配顺序（后者覆盖前者）：
+	//   1) 代码默认规则
+	//   2) 内嵌共享规则 rules/shared-rules.yaml —— 随程序发布，改共享规则只需发版
+	//   3) rules_builtin.yaml —— 本机可编辑覆盖（可选，存在才生效）
 	workDir := filepath.Dir(cfgPath)
 	builtinPath := filepath.Join(workDir, "rules_builtin.yaml")
+
+	base := det.BuiltinRules()
+	defaults := base // 代码默认规则，用于首次生成可编辑副本
+	if shared := loadEmbeddedSharedRules(); len(shared) > 0 {
+		if merged, merr := rules.ResolveBuiltinRules(shared, base); merr != nil {
+			log.Printf("[rules-shared] 内嵌共享规则校验失败, 已忽略: %v", merr)
+		} else {
+			base = merged
+			log.Printf("[rules-shared] 已加载内嵌共享规则 %d 条", len(shared))
+		}
+	}
+
 	if defs, err := rules.LoadBuiltinRules(builtinPath); err != nil {
-		log.Printf("[rules-builtin] 加载失败, 使用代码默认规则: %v", err)
+		log.Printf("[rules-builtin] 加载失败, 使用默认+共享规则: %v", err)
+		det.SetBuiltinRules(base)
 	} else if defs != nil {
-		if merged, merr := rules.ResolveBuiltinRules(defs, det.BuiltinRules()); merr != nil {
-			log.Printf("[rules-builtin] 规则校验失败, 使用代码默认规则: %v", merr)
+		if merged, merr := rules.ResolveBuiltinRules(defs, base); merr != nil {
+			log.Printf("[rules-builtin] 规则校验失败, 使用默认+共享规则: %v", merr)
+			det.SetBuiltinRules(base)
 		} else {
 			det.SetBuiltinRules(merged)
 			log.Printf("[rules-builtin] 已从 %s 加载 %d 条内置规则", builtinPath, len(merged))
 		}
 	} else {
-		if err := rules.SaveBuiltinRules(builtinPath, rules.BuiltinRulesToDefs(det.BuiltinRules())); err != nil {
+		det.SetBuiltinRules(base)
+		// 首次运行生成可编辑副本：只导出代码默认规则，不把内嵌共享规则"冻结"进文件，
+		// 否则后续程序升级带来的共享规则更新会被旧文件覆盖。
+		if err := rules.SaveBuiltinRules(builtinPath, rules.BuiltinRulesToDefs(defaults)); err != nil {
 			log.Printf("[rules-builtin] 生成可编辑副本失败: %v", err)
 		} else {
 			log.Printf("[rules-builtin] 已生成可编辑副本: %s", builtinPath)

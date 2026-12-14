@@ -534,11 +534,11 @@ func MergeRules(local, remote []*detector.Rule) []*detector.Rule {
 	seen := map[string]bool{}
 	out := make([]*detector.Rule, 0, len(local)+len(remote))
 	for _, r := range local {
-		seen[r.ID] = true
+		seen[normID(r.ID)] = true
 		out = append(out, r)
 	}
 	for _, r := range remote {
-		if !seen[r.ID] {
+		if !seen[normID(r.ID)] {
 			out = append(out, r)
 		}
 	}

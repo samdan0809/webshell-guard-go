@@ -108,9 +108,18 @@ func LoadBuiltinRules(path string) ([]BuiltinDef, error) {
 	if err != nil {
 		return nil, err
 	}
+	return ParseBuiltinRulesData(data)
+}
+
+// ParseBuiltinRulesData 解析内置/共享规则 yaml 数据（空内容返回 nil, nil）。
+// 共享规则随程序发布时也走这里，保证文件来源与内嵌来源解析一致。
+func ParseBuiltinRulesData(data []byte) ([]BuiltinDef, error) {
+	if len(strings.TrimSpace(string(data))) == 0 {
+		return nil, nil
+	}
 	var defs []BuiltinDef
 	if err := yaml.Unmarshal(data, &defs); err != nil {
-		return nil, fmt.Errorf("解析 %s 失败: %v", path, err)
+		return nil, fmt.Errorf("解析规则 yaml 失败: %v", err)
 	}
 	return defs, nil
 }
@@ -127,45 +136,57 @@ func SaveBuiltinRules(path string, defs []BuiltinDef) error {
 	return os.WriteFile(path, data, 0o644)
 }
 
+// normID 规则 ID 归一：去空白、转大写，避免大小写/空格导致同 ID 覆盖失效。
+func normID(id string) string { return strings.ToUpper(strings.TrimSpace(id)) }
+
 // MergeDefs 合并规则定义：按 ID 去重，local 优先（便于单机覆盖微调）。
 func MergeDefs(local, remote []Def) []Def {
 	seen := make(map[string]bool, len(local))
 	out := make([]Def, 0, len(local)+len(remote))
 	for _, d := range local {
-		seen[d.ID] = true
+		seen[normID(d.ID)] = true
 		out = append(out, d)
 	}
 	for _, d := range remote {
-		if !seen[d.ID] {
+		if !seen[normID(d.ID)] {
 			out = append(out, d)
 		}
 	}
 	return out
 }
 
-// OverrideBuiltinByDefs 用共享/本地自定义规则(defs)按 ID 覆盖内置规则：
-// 同 ID 时替换正则/分值/类别；enabled=false 的 Def 不在入参里（Store 已过滤），
-// 如需停用内置规则请用 rules_builtin.yaml 的 enabled: false。
+// OverrideBuiltinByDefs 用本地/共享自定义规则(defs)按 ID 覆盖内置规则：
+//   - 同 ID 且 enabled=true：替换正则/分值/类别；
+//   - 同 ID 且 enabled=false：从内置规则集中移除（= 单机停用该内置规则）；
+//   - 未提到的内置规则原样保留。
+//
+// 如需停用内置规则，在面板把它同 ID 覆盖并停用，或在 rules_builtin.yaml 写 enabled: false。
 func OverrideBuiltinByDefs(builtin []*detector.Rule, defs []Def) []*detector.Rule {
 	if len(defs) == 0 {
 		return builtin
 	}
 	byID := make(map[string]Def, len(defs))
 	for _, d := range defs {
-		byID[d.ID] = d
+		byID[normID(d.ID)] = d
 	}
-	out := make([]*detector.Rule, len(builtin))
-	for i, r := range builtin {
-		if d, ok := byID[r.ID]; ok {
-			if rs, err := defsToBuiltinRules([]BuiltinDef{{
-				ID: d.ID, Kind: d.Kind, Score: d.Score, Desc: d.Desc,
-				Pattern: d.Pattern, Patterns: d.Patterns, Keywords: d.Keywords,
-			}}); err == nil && len(rs) == 1 {
-				out[i] = rs[0]
-				continue
-			}
+	out := make([]*detector.Rule, 0, len(builtin))
+	for _, r := range builtin {
+		d, ok := byID[normID(r.ID)]
+		if !ok {
+			out = append(out, r)
+			continue
 		}
-		out[i] = r
+		if !d.Enabled {
+			continue // 本地显式停用 → 从内置规则集移除
+		}
+		if rs, err := defsToBuiltinRules([]BuiltinDef{{
+			ID: d.ID, Kind: d.Kind, Score: d.Score, Desc: d.Desc,
+			Pattern: d.Pattern, Patterns: d.Patterns, Keywords: d.Keywords,
+		}}); err == nil && len(rs) == 1 {
+			out = append(out, rs[0])
+			continue
+		}
+		out = append(out, r)
 	}
 	return out
 }

@@ -70,10 +70,13 @@ type RuleInfo struct {
 	Combination bool   `json:"combination"`
 }
 
-// BuiltinRuleInfos 返回内置规则摘要列表。
-func BuiltinRuleInfos() []RuleInfo {
-	out := make([]RuleInfo, 0, len(builtinRules))
-	for _, r := range builtinRules {
+// BuiltinRuleInfos 返回代码默认内置规则摘要列表。
+func BuiltinRuleInfos() []RuleInfo { return RuleInfos(builtinRules) }
+
+// RuleInfos 把任意规则集转为面板展示用的摘要列表（用于展示当前生效的内置/共享规则）。
+func RuleInfos(rs []*Rule) []RuleInfo {
+	out := make([]RuleInfo, 0, len(rs))
+	for _, r := range rs {
 		out = append(out, RuleInfo{ID: r.ID, Kind: string(r.Kind), Score: r.Score, Desc: r.Desc, Combination: r.Combination})
 	}
 	return out

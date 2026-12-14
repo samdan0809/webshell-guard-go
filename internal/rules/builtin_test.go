@@ -40,7 +40,7 @@ func TestOverrideBuiltinByDefs(t *testing.T) {
 		{ID: "A", Kind: detector.KindWebshell, Score: 5, Pattern: mustRe("AAA")},
 		{ID: "B", Kind: detector.KindWebshell, Score: 5, Pattern: mustRe("BBB")},
 	}
-	defs := []Def{{ID: "A", Kind: "webshell", Score: 8, Desc: "patched", Pattern: "ZZZ"}}
+	defs := []Def{{ID: "A", Kind: "webshell", Score: 8, Desc: "patched", Pattern: "ZZZ", Enabled: true}}
 	got := OverrideBuiltinByDefs(base, defs)
 	if len(got) != 2 || got[0].Score != 8 || got[0].Pattern.String() != "(?i)ZZZ" || got[1].Score != 5 {
 		t.Fatalf("按 ID 覆盖失败: %+v", got)
@@ -75,6 +75,44 @@ func TestMergeDefsLocalPriority(t *testing.T) {
 	got := MergeDefs(local, remote)
 	if len(got) != 2 || got[0].Desc != "local" || got[1].ID != "B" {
 		t.Fatalf("合并结果错误: %+v", got)
+	}
+}
+
+func TestMergeDefsCaseInsensitiveID(t *testing.T) {
+	local := []Def{{ID: "asp-x", Desc: "local"}}
+	remote := []Def{{ID: "ASP-X", Desc: "remote"}}
+	got := MergeDefs(local, remote)
+	if len(got) != 1 || got[0].Desc != "local" {
+		t.Fatalf("大小写不同的同 ID 应视为同一条且本地优先: %+v", got)
+	}
+}
+
+func TestOverrideBuiltinByDefsDisabledRemoves(t *testing.T) {
+	base := []*detector.Rule{
+		{ID: "A", Kind: detector.KindWebshell, Score: 5, Pattern: mustRe("AAA")},
+		{ID: "B", Kind: detector.KindWebshell, Score: 5, Pattern: mustRe("BBB")},
+	}
+	// 本地把 A 停用：应从生效内置集中移除，而不是继续用停用版本覆盖
+	got := OverrideBuiltinByDefs(base, []Def{{ID: "a", Enabled: false}})
+	if len(got) != 1 || got[0].ID != "B" {
+		t.Fatalf("停用内置规则应移除该 ID: %+v", got)
+	}
+}
+
+func TestParseBuiltinRulesData(t *testing.T) {
+	if defs, err := ParseBuiltinRulesData([]byte("  \n# 仅注释\n")); err != nil || defs != nil {
+		t.Fatalf("空内容应返回 nil: defs=%v err=%v", defs, err)
+	}
+	data := []byte(`
+- id: SHARED-1
+  kind: webshell
+  score: 8
+  desc: 共享规则
+  keywords: ["Activator.CreateInstance", "WScript.Shell"]
+`)
+	defs, err := ParseBuiltinRulesData(data)
+	if err != nil || len(defs) != 1 || defs[0].ID != "SHARED-1" || len(defs[0].Keywords) != 2 {
+		t.Fatalf("解析共享规则失败: defs=%+v err=%v", defs, err)
 	}
 }
 
