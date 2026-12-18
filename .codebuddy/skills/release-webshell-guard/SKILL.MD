@@ -63,9 +63,14 @@ go version -m release\dist\webshell-guard.exe | Select-String "Version|BuildDate
 - **GitCode**（节点升级源）：https://gitcode.com/Kealy/webshell-guard-go/releases
   - 新建发行版，选标签 `vX.Y.Z`，上传 3 个文件。
   - 下载别名 `releases/download/latest/<文件名>` 自动跟随 `release_status=latest` 的最新发行版，节点配置无需变更。
-  - 无 gh CLI 等价物，网页上传。
+  - 可用 API 自动化（2026-12-18 v1.0.5 实测通过）：
+    1. `POST /repos/{owner}/{repo}/releases?access_token=...`，JSON 体含 `tag_name`/`target_commitish`/`name`/`body`/`prerelease`；中文 body 用 Python `urllib` 以 UTF-8 发送（Windows 下 curl 命令行中文易变 GBK 乱码）。
+    2. `PATCH /repos/{owner}/{repo}/releases/{tag}?access_token=...`，JSON 体含 `tag_name`/`name`/`body`/`release_status:"latest"`。
+    3. 逐个附件：`GET /repos/{owner}/{repo}/releases/{tag}/upload_url?access_token=...&file_name=<名>` 取得预签名 `url` 与 `headers`，再 `PUT` 文件字节到该 `url` 并原样带上 `headers`。
+    4. `GET /repos/{owner}/{repo}/releases/{tag}?access_token=...` 校验 `assets` 中 3 个附件的 `digest` 与本地 sha256 一致。
 - **GitHub**（镜像备份）：https://github.com/samdan0809/webshell-guard-go/releases/new
-  - 本机通常未装 gh CLI，先 `gh --version` 探测：
+  - 推送 tag 后 `.github/workflows/build-win64.yml` 会自动交叉编译并创建 GitHub Release（含 `webshell-guard.exe`、`manifest.json`、`webshell-guard.exe.sha256`，manifest 的 url 指向 GitHub Release）；用 `GET https://api.github.com/repos/samdan0809/webshell-guard-go/releases/tags/vX.Y.Z` 确认发布完成。
+  - 也可手动补传（本机通常未装 gh CLI，先 `gh --version` 探测）：
     ```powershell
     gh release create vX.Y.Z "release\dist\webshell-guard.exe" "release\dist\manifest.json" "release\dist\webshell-guard.exe.sha256" --title "vX.Y.Z" --notes "<本次改动简述>"
     ```
@@ -83,7 +88,7 @@ go version -m release\dist\webshell-guard.exe | Select-String "Version|BuildDate
 - **重要发现**：gitcode 支持 `releases/download/latest/<文件名>` 别名，自动跟随 `release_status=latest` 的发行版。所以发行版可以按真实版本打标签（v1.0.2…），下载地址保持固定，无需覆盖上传。
 - **GitCode 推送认证**：remote `gitcode` 的 URL 已内嵌访问令牌（存本地 .git/config，不随仓库提交），`git push gitcode` 免密；GitCode git 推送不认账号密码，只认令牌。
 - **镜像仓库限制（已解除）**：GitCode 导入生成的仓库是只读镜像仓库，git push 会被拒（报 "repository is an image repository"）；**2026-11-24 已转为普通仓库**，push 与 API 正常。若将来重建/重新导入仓库遇到该报错，需先在 GitCode 仓库设置里转为普通仓库。
-- 附件上传 API（Gitee v5 风格 attach_files）尚未实测，当前发布仍以网页上传为准；若要自动化，先小范围验证 POST 端点再固化到本 skill。
+- 附件上传 API 已实测（`upload_url` 预签名 + `PUT`，见上）；网页上传仍可作备选。
 
 ## 注意事项
 
