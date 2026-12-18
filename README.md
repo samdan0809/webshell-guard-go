@@ -2,7 +2,7 @@
 
 ASPX/ASHX/JSP/PHP 网站脚本目录的**挂马与 webshell 实时监控处置工具**（Go 开发，单文件 exe），内置 Web 可视面板与任务栏托盘。
 
-- **实时检测**：fsnotify 监控 + 周期全量兜底扫描，木马落地 1 秒内告警
+- **实时检测**：Windows 单句柄递归监控（每个监控根目录仅占 1 个目录句柄）+ 周期全量兜底扫描，木马落地 1 秒内告警
 - **评分制判恶**：强特征单条判死、弱特征组合命中，降低误报（内置 64 条规则）
 - **自动处置**：隔离（默认，保留取证）/ 删除 / 仅告警，webhook 推送（钉钉/飞书/企业微信/generic）
 - **可视化运营**：规则增删改热生效、在线样本测试、隔离区管理、AI 复核与误报自学习
@@ -308,7 +308,7 @@ main.go                    入口：装配、日志双写、信号处理、Web U
 internal/config            配置加载/校验（yaml）
 internal/detector          规则库 + 评分检测 + SHA256 基线
 internal/rules             自定义规则库：持久化/校验/导入/热加载（rules_custom.yaml）
-internal/monitor           fsnotify 实时监控(防抖) + 周期全量兜底扫描 + 立即扫描
+internal/monitor           Windows 单句柄递归监听(ReadDirectoryChangesW)/非 Windows fsnotify + 防抖 + 周期全量兜底扫描 + 立即扫描
 internal/aijudge           AI 复核(chat/openai) + SHA256 白名单持久化
 internal/action            处置：隔离/删除 + alert_history.jsonl 审计
 internal/notify            webhook + 4 种消息模板 + 重试/频控

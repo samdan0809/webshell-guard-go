@@ -1,8 +1,9 @@
-// Package monitor 实现 fsnotify 实时监控与周期全量扫描。
+// Package monitor 实现实时监控与周期全量扫描。
 package monitor
 
 import (
 	"context"
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
@@ -18,6 +19,27 @@ import (
 	"webshell-guard/internal/detector"
 )
 
+// dirWatcher 目录监听抽象。
+// Windows 下使用单句柄递归监听（ReadDirectoryChangesW watchSubTree=true），
+// 每个监控根目录只占 1 个目录句柄，避免按子目录逐个挂 watch 时占用上万个
+// 目录句柄（导致目录被程序占用、无法删除，且内存暴涨）。
+type dirWatcher interface {
+	// AddRoot 添加一个监控根目录（递归监听其全部子目录）。
+	AddRoot(root string) error
+	// RemoveRoot 取消一个监控根目录。
+	RemoveRoot(root string) error
+	// AddSubdir 通知新建了子目录：递归监听实现下无需额外操作，逐目录实现下递归添加 watch。
+	AddSubdir(dir string)
+	// Roots 返回当前监控的根目录列表。
+	Roots() []string
+	Events() <-chan fsnotify.Event
+	Errors() <-chan error
+	Close() error
+}
+
+// errWatchOverflow 监听缓冲区溢出，期间可能丢失事件，需要补一次全量扫描。
+var errWatchOverflow = errors.New("watch buffer overflow")
+
 // Engine 监控引擎。
 type Engine struct {
 	cfg      *config.Config
@@ -25,7 +47,7 @@ type Engine struct {
 	exec     *action.Executor
 	baseline *detector.Baseline
 	ai       *aijudge.Judge // AI 复核（未启用时为 nil，方法对 nil 安全）
-	watcher  *fsnotify.Watcher
+	watcher  dirWatcher
 
 	mu       sync.Mutex
 	pending  map[string]*time.Timer // 防抖定时器
@@ -35,15 +57,9 @@ type Engine struct {
 	scanMu sync.Mutex // 串行化全量扫描，避免启动/周期/手动扫描同时处置同一文件
 }
 
-// watchBufferSize 单个目录 watch 的 ReadDirectoryChangesW 缓冲区大小。
-// fsnotify 在 Windows 上为每个 watch 分配这个大小的缓冲区，默认 64KB；
-// 站点目录树动辄上万个目录时（每目录一个 watch），64KB × 目录数会吃掉上 GB 内存，
-// 这里收到 16KB：既保留足够的突发事件缓冲，又把常驻内存降到约 1/4。
-const watchBufferSize = 16 * 1024
-
 // New 创建监控引擎。
 func New(cfg *config.Config, det *detector.Detector, exec *action.Executor, baseline *detector.Baseline, ai *aijudge.Judge) (*Engine, error) {
-	w, err := fsnotify.NewWatcher()
+	w, err := newDirWatcher(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -59,12 +75,13 @@ func New(cfg *config.Config, det *detector.Detector, exec *action.Executor, base
 }
 
 // Run 启动监控（阻塞），watchCh 上返回告警事件，errCh 上返回致命错误。
-func (e *Engine) Run(watchCh chan<- string, errCh chan<- error) {
-	// 递归添加所有 watch 目录
+func (e *Engine) Run(watchCh chan<- string, _ chan<- error) {
+	// 添加所有监控根目录（Windows 递归监听下每个根目录仅占 1 个句柄）
 	for _, root := range e.cfg.WatchDirs {
-		if err := e.addRecursive(root); err != nil {
-			errCh <- err
-			return
+		if err := e.watcher.AddRoot(root); err != nil {
+			// 单个目录失败不阻断其他目录（容忍配置了本机不存在的目录）
+			log.Printf("[monitor] 添加监控失败 %s: %v", root, err)
+			continue
 		}
 		log.Printf("[monitor] 已开始监控: %s", root)
 	}
@@ -77,54 +94,53 @@ func (e *Engine) Run(watchCh chan<- string, errCh chan<- error) {
 
 	for {
 		select {
-		case ev, ok := <-e.watcher.Events:
+		case ev, ok := <-e.watcher.Events():
 			if !ok {
 				return
 			}
 			e.handleEvent(ev, watchCh)
-		case err, ok := <-e.watcher.Errors:
+		case err, ok := <-e.watcher.Errors():
 			if !ok {
 				return
 			}
 			log.Printf("[monitor] watcher 错误: %v", err)
+			if errors.Is(err, errWatchOverflow) || errors.Is(err, fsnotify.ErrEventOverflow) {
+				// 缓冲区溢出可能丢失事件，异步补一次全量扫描
+				go e.ScanNow("overflow")
+			}
 		}
 	}
 }
 
 // Close 释放资源。
 func (e *Engine) Close() {
-	e.watcher.Close()
+	_ = e.watcher.Close()
 }
 
-// ReconfigureDirs 热更新监控目录：新增目录递归挂监控，删掉的目录取消监控。
+// ReconfigureDirs 热更新监控目录：新增目录挂监控，删掉的目录取消监控。
 func (e *Engine) ReconfigureDirs(newDirs []string) {
 	e.mu.Lock()
-	old := e.cfg.WatchDirs
 	e.cfg.WatchDirs = newDirs
 	e.mu.Unlock()
 
-	oldRoots := map[string]bool{}
-	for _, d := range old {
-		oldRoots[strings.ToLower(filepath.Clean(d))] = true
+	want := make(map[string]bool, len(newDirs))
+	for _, d := range newDirs {
+		want[normRoot(d)] = true
 	}
-	// 取消已不在新目录列表下的监控
-	for _, p := range e.watcher.WatchList() {
-		under := false
-		for _, nd := range newDirs {
-			rel, err := filepath.Rel(filepath.Clean(nd), p)
-			if err == nil && !strings.HasPrefix(rel, "..") {
-				under = true
-				break
+	have := map[string]bool{}
+	for _, r := range e.watcher.Roots() {
+		have[normRoot(r)] = true
+		if !want[normRoot(r)] {
+			if err := e.watcher.RemoveRoot(r); err != nil {
+				log.Printf("[monitor] 取消监控失败 %s: %v", r, err)
+			} else {
+				log.Printf("[monitor] 热更新: 取消监控 %s", r)
 			}
 		}
-		if !under {
-			_ = e.watcher.Remove(p)
-		}
 	}
-	// 新目录递归挂监控
 	for _, nd := range newDirs {
-		if !oldRoots[strings.ToLower(filepath.Clean(nd))] {
-			if err := e.addRecursive(nd); err != nil {
+		if !have[normRoot(nd)] {
+			if err := e.watcher.AddRoot(nd); err != nil {
 				log.Printf("[monitor] 热更新目录失败 %s: %v", nd, err)
 			} else {
 				log.Printf("[monitor] 热更新: 新增监控 %s", nd)
@@ -134,38 +150,21 @@ func (e *Engine) ReconfigureDirs(newDirs []string) {
 	log.Printf("[monitor] 监控目录已更新: %v", newDirs)
 }
 
-// addRecursive 递归添加目录到 watcher。
-func (e *Engine) addRecursive(root string) error {
-	return filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
-		if err != nil {
-			return nil // 单个条目失败不中断
-		}
-		if d.IsDir() {
-			if e.cfg.IsIgnoredDir(p) && !equalFoldPath(p, root) {
-				log.Printf("[monitor] 忽略目录: %s", p)
-				return filepath.SkipDir
-			}
-			// 用 AddWith 显式指定缓冲区大小：fsnotify 默认为每个目录 watch 分配 64KB，
-			// 上万个目录时内存会被吃光；统一用 watchBufferSize 收窄。
-			if err := e.watcher.AddWith(p, fsnotify.WithBufferSize(watchBufferSize)); err != nil {
-				log.Printf("[monitor] 添加监控失败 %s: %v", p, err)
-			}
-		}
-		return nil
-	})
+func normRoot(p string) string {
+	return strings.ToLower(filepath.Clean(p))
 }
 
 func equalFoldPath(a, b string) bool {
 	return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
 }
 
-// handleEvent 处理单个 fsnotify 事件。
+// handleEvent 处理单个监听事件。
 func (e *Engine) handleEvent(ev fsnotify.Event, watchCh chan<- string) {
-	// 新目录 → 递归加入监控
+	// 新目录 → 逐目录监听实现需递归加入监控；递归监听实现下已自动覆盖
 	if ev.Op&fsnotify.Create == fsnotify.Create {
 		if st, err := os.Stat(ev.Name); err == nil && st.IsDir() {
 			if !e.cfg.IsIgnoredDir(ev.Name) {
-				_ = e.addRecursive(ev.Name)
+				e.watcher.AddSubdir(ev.Name)
 			}
 			return
 		}
